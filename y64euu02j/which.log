@@ -1,0 +1,7 @@
+bash: which: command not found
+bash: which: command not found
+rtk: Failed to resolve 'ls' via PATH, falling back to direct exec: Binary 'ls' not found on PATH
+Error: Failed to run ls
+
+Caused by:
+    program not found

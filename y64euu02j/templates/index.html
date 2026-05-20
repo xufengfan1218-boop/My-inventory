@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>进销存管理系统</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<style>
+    body { background: linear-gradient(135deg, #0f0c29 0%, #302b63 50%, #24243e 100%); min-height: 100vh; }
+    .glass { background: rgba(255,255,255,0.05); backdrop-filter: blur(16px); border: 1px solid rgba(255,255,255,0.08); }
+    .glass-card { background: rgba(255,255,255,0.06); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.06); border-radius: 16px; }
+    .btn-glow { transition: all .2s; }
+    .btn-glow:hover { transform: translateY(-2px); }
+    .scroll-thin::-webkit-scrollbar { height: 6px; width: 6px; }
+    .scroll-thin::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 3px; }
+    .blink { animation: blink 1.4s ease-in-out infinite; }
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.3} }
+    .row-negative { background: rgba(239,68,68,0.08) !important; }
+    .row-negative td { color: #fca5a5 !important; }
+    th { position: sticky; top: 0; z-index: 10; }
+</style>
+</head>
+<body class="text-gray-100 p-3 md:p-5">
+
+<div class="max-w-7xl mx-auto space-y-4" id="app">
+
+    <!-- ===== 顶部栏 ===== -->
+    <div class="glass rounded-2xl p-4 md:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+            <span class="text-2xl">📦</span>
+            <h1 class="text-xl md:text-2xl font-bold bg-gradient-to-r from-purple-400 to-pink-400 bg-clip-text text-transparent">
+                进销存管理系统
+            </h1>
+            <span class="text-xs bg-white/10 px-2 py-0.5 rounded-full text-gray-400">v3.0</span>
+        </div>
+        <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-sm text-gray-400 hidden sm:inline">👤 {{ user }}</span>
+            <button onclick="fetch('/api/logout',{method:'POST'}).then(()=>location.reload())"
+                    class="text-xs px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 transition">🚪 退出</button>
+        </div>
+    </div>
+
+    <!-- ===== 异常对账看板 ===== -->
+    <div id="anomalyBanner" class="hidden glass rounded-2xl p-4 border-l-4 border-red-500">
+        <div class="flex items-center gap-3 mb-2">
+            <span class="text-red-400 font-bold text-lg">🚨 异常对账看板</span>
+            <span class="text-xs bg-red-500/20 text-red-400 px-2 py-0.5 rounded-full" id="anomalyCount">0</span>
+        </div>
+        <div class="overflow-x-auto scroll-thin">
+            <table class="w-full text-sm">
+                <thead><tr class="text-gray-400 text-xs">
+                    <th class="text-left p-2">商品</th><th class="text-left p-2">规格</th>
+                    <th class="text-right p-2">当前库存</th><th class="text-right p-2">异常值</th>
+                </tr></thead>
+                <tbody id="anomalyBody"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- ===== 统计卡片 ===== -->
+    <div class="grid grid-cols-2 md:grid-cols-5 gap-3" id="statsRow">
+        <div class="glass-card p-4"><div class="text-xs text-gray-400">📦 商品</div><div class="text-2xl font-bold text-purple-400" id="sProds">0</div></div>
+        <div class="glass-card p-4"><div class="text-xs text-gray-400">📥 入库笔数</div><div class="text-2xl font-bold text-emerald-400" id="sIn">0</div><div class="text-xs text-gray-500" id="sInAmt">¥0</div></div>
+        <div class="glass-card p-4"><div class="text-xs text-gray-400">📤 出库笔数</div><div class="text-2xl font-bold text-rose-400" id="sOut">0</div><div class="text-xs text-gray-500" id="sOutAmt">¥0</div></div>
+        <div class="glass-card p-4"><div class="text-xs text-gray-400">📊 库存</div><div class="text-2xl font-bold text-sky-400" id="sStock">0</div><div class="text-xs text-gray-500" id="sAlert"></div></div>
+        <div class="glass-card p-4"><div class="text-xs text-gray-400">⚠️ 异常</div><div class="text-2xl font-bold text-red-400" id="sAnomaly">0</div><div class="text-xs text-gray-500">负库存商品数</div></div>
+    </div>
+
+    <!-- ===== 操作区：导入 + 出入库按钮 ===== -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <button onclick="openImportModal()"
+                class="glass rounded-2xl p-5 text-center hover:bg-white/10 transition btn-glow border border-dashed border-white/10 hover:border-purple-400/40">
+            <div class="text-3xl mb-1">📂</div>
+            <div class="font-semibold">导入 Excel 清洗数据</div>
+            <div class="text-xs text-gray-500 mt-0.5">支持 .xlsx / .xls / .csv</div>
+        </button>
+        <button onclick="openTxModal('in')"
+                class="rounded-2xl p-5 text-center transition btn-glow bg-gradient-to-br from-emerald-600/40 to-emerald-800/20 border border-emerald-500/20 hover:border-emerald-400/50">
+            <div class="text-3xl mb-1">📥</div>
+            <div class="font-semibold text-emerald-300">快捷入库</div>
+            <div class="text-xs text-emerald-400/60 mt-0.5">智能模糊匹配，自动归一化 SKU</div>
+        </button>
+        <button onclick="openTxModal('out')"
+                class="rounded-2xl p-5 text-center transition btn-glow bg-gradient-to-br from-rose-600/40 to-rose-800/20 border border-rose-500/20 hover:border-rose-400/50">
+            <div class="text-3xl mb-1">📤</div>
+            <div class="font-semibold text-rose-300">快捷出库</div>
+            <div class="text-xs text-rose-400/60 mt-0.5">允许负库存，自动异常预警</div>
+        </button>
+    </div>
+
+    <!-- ===== 标签导航 ===== -->
+    <div class="flex gap-1 flex-wrap glass rounded-xl p-1.5">
+        <button class="tab-btn active flex-1 min-w-[70px] px-3 py-2 rounded-lg text-sm font-medium transition text-center"
+                onclick="switchTab('transactions')">📋 流水</button>
+        <button class="tab-btn flex-1 min-w-[70px] px-3 py-2 rounded-lg text-sm font-medium transition text-center"
+                onclick="switchTab('inventory')">📊 库存</button>
+        <button class="tab-btn flex-1 min-w-[70px] px-3 py-2 rounded-lg text-sm font-medium transition text-center"
+                onclick="switchTab('products')">📦 商品</button>
+        <button class="tab-btn flex-1 min-w-[70px] px-3 py-2 rounded-lg text-sm font-medium transition text-center"
+                onclick="switchTab('offsets')">🔁 对冲</button>
+    </div>
+
+    <!-- ===== 对冲开关 ===== -->
+    <label class="flex items-center gap-2 text-sm text-gray-400 cursor-pointer select-none">
+        <input type="checkbox" id="hideOffsetToggle" checked onchange="refreshAll()"
+               class="w-4 h-4 rounded border-gray-600 bg-white/10 accent-purple-500">
+        隐藏对冲流水（清洗押金收退等无意义数据）
+        <span class="text-xs text-gray-600" id="offsetHint"></span>
+    </label>
+
+    <!-- ===== 流水面板 ===== -->
+    <div class="panel active overflow-x-auto scroll-thin glass rounded-2xl p-4" id="panel-transactions">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 class="font-semibold text-sm text-gray-300">📋 全部流水</h3>
+            <div class="flex gap-2">
+                <select id="txFilter" onchange="refreshTxs()"
+                        class="text-xs bg-white/5 border border-white/10 rounded-lg px-3 py-1.5 text-gray-300 outline-none">
+                    <option value="">全部类型</option><option value="in">入库</option><option value="out">出库</option>
+                </select>
+            </div>
+        </div>
+        <table class="w-full text-sm whitespace-nowrap">
+            <thead><tr class="text-gray-500 text-xs border-b border-white/5">
+                <th class="text-left p-2">#</th><th class="text-left p-2">商品</th><th class="text-left p-2">类型</th>
+                <th class="text-right p-2">数量</th><th class="text-right p-2">单价</th><th class="text-right p-2">总金额</th>
+                <th class="text-left p-2">对手方</th><th class="text-left p-2">日期</th><th class="text-left p-2">操作人</th>
+                <th class="text-left p-2">备注</th><th class="text-center p-2">操作</th>
+            </tr></thead>
+            <tbody id="txBody"></tbody>
+        </table>
+    </div>
+
+    <!-- ===== 库存面板 ===== -->
+    <div class="panel hidden overflow-x-auto scroll-thin glass rounded-2xl p-4" id="panel-inventory">
+        <h3 class="font-semibold text-sm text-gray-300 mb-3">📊 实时库存（允许负库存 · 红色高亮）</h3>
+        <table class="w-full text-sm whitespace-nowrap">
+            <thead><tr class="text-gray-500 text-xs border-b border-white/5">
+                <th class="text-left p-2">商品</th><th class="text-left p-2">规格</th><th class="text-left p-2">分类</th>
+                <th class="text-right p-2">累计入库</th><th class="text-right p-2">累计出库</th>
+                <th class="text-right p-2">当前库存</th><th class="text-right p-2">预警线</th><th class="text-left p-2">状态</th>
+            </tr></thead>
+            <tbody id="invBody"></tbody>
+        </table>
+    </div>
+
+    <!-- ===== 商品面板 ===== -->
+    <div class="panel hidden overflow-x-auto scroll-thin glass rounded-2xl p-4" id="panel-products">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 class="font-semibold text-sm text-gray-300">📦 商品库（模糊匹配 SKU 归一化）</h3>
+            <button onclick="openAddProduct()"
+                    class="text-xs px-3 py-1.5 rounded-lg bg-purple-500/20 text-purple-300 hover:bg-purple-500/30 transition">＋ 新增</button>
+        </div>
+        <table class="w-full text-sm whitespace-nowrap">
+            <thead><tr class="text-gray-500 text-xs border-b border-white/5">
+                <th class="text-left p-2">ID</th><th class="text-left p-2">商品名</th><th class="text-left p-2">规格</th>
+                <th class="text-left p-2">单位</th><th class="text-left p-2">分类</th><th class="text-right p-2">预警线</th>
+                <th class="text-center p-2">操作</th>
+            </tr></thead>
+            <tbody id="prodBody"></tbody>
+        </table>
+    </div>
+
+    <!-- ===== 对冲面板 ===== -->
+    <div class="panel hidden overflow-x-auto scroll-thin glass rounded-2xl p-4" id="panel-offsets">
+        <div class="flex items-center justify-between mb-3">
+            <h3 class="font-semibold text-sm text-gray-300">🔁 对冲流水（一收一退自动识别）</h3>
+            <button onclick="runDetectOffset()"
+                    class="text-xs px-3 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 transition">🔄 重新检测</button>
+        </div>
+        <table class="w-full text-sm whitespace-nowrap">
+            <thead><tr class="text-gray-500 text-xs border-b border-white/5">
+                <th class="text-left p-2">#</th><th class="text-left p-2">商品</th><th class="text-left p-2">类型</th>
+                <th class="text-right p-2">数量</th><th class="text-right p-2">金额</th><th class="text-left p-2">对手方</th>
+                <th class="text-left p-2">日期</th><th class="text-left p-2">配对 ID</th>
+            </tr></thead>
+            <tbody id="offsetBody"></tbody>
+        </table>
+    </div>
+</div>
+
+<!-- ===== 弹窗容器 ===== -->
+<div id="modalOverlay" class="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 hidden items-center justify-center p-4"
+     onclick="if(event.target===this)closeModal()">
+    <div class="glass rounded-2xl p-5 md:p-6 w-full max-w-lg max-h-[85vh] overflow-y-auto scroll-thin" id="modalBody"></div>
+</div>
+
+<script>
+// ══════════════════════════════════════════════════
+// 工具函数
+// ══════════════════════════════════════════════════
+const api = async (url, opts={}) => {
+    opts.headers = opts.headers || {};
+    if (opts.body && typeof opts.body === 'object' && !(opts.body instanceof FormData)) {
+        opts.headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(opts.body);
+    }
+    const r = await fetch(url, opts);
+    const d = await r.json();
+    if (!r.ok && !d.ok) { toast(d.error||'请求失败','e'); throw new Error(d.error); }
+    return d;
+};
+
+function toast(msg, type='s') {
+    const c = document.getElementById('toastContainer') || (()=>{
+        const d=document.createElement('div');
+        d.id='toastContainer';
+        d.className='fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] flex flex-col gap-2 items-center pointer-events-none';
+        document.body.appendChild(d); return d;
+    })();
+    const t = document.createElement('div');
+    const colors = {s:'bg-emerald-500/90', e:'bg-red-500/90', i:'bg-sky-500/90'};
+    t.className = `${colors[type]||colors.s} backdrop-blur text-white px-5 py-2.5 rounded-xl text-sm font-medium shadow-lg pointer-events-auto animate-bounce-in`;
+    t.textContent = msg;
+    c.appendChild(t);
+    setTimeout(()=>{t.style.opacity='0';t.style.transition='opacity .4s'},2200);
+    setTimeout(()=>t.remove(),2700);
+}
+
+function showModal(html) {
+    document.getElementById('modalBody').innerHTML = html;
+    document.getElementById('modalOverlay').classList.remove('hidden');
+    document.getElementById('modalOverlay').classList.add('flex');
+}
+function closeModal() {
+    document.getElementById('modalOverlay').classList.add('hidden');
+    document.getElementById('modalOverlay').classList.remove('flex');
+}
+
+function switchTab(name) {
+    document.querySelectorAll('.tab-btn').forEach(b=>{
+        b.classList.remove('active','bg-white/15','text-white');
+        b.classList.add('text-gray-400');
+    });
+    event.target.classList.add('active','bg-white/15','text-white');
+    document.querySelectorAll('.panel').forEach(p=>p.classList.add('hidden'));
+    document.getElementById('panel-'+name).classList.remove('hidden');
+}
+
+// ══════════════════════════════════════════════════
+// 核心数据加载
+// ══════════════════════════════════════════════════
+
+async function loadStats() {
+    const hide = document.getElementById('hideOffsetToggle').checked ? '1' : '0';
+    const d = await api(`/api/stats?hide_offset=${hide}`);
+    const s = d.data;
+    document.getElementById('sProds').textContent = s.total_products || 0;
+    document.getElementById('sIn').textContent = s.in_count || 0;
+    document.getElementById('sOut').textContent = s.out_count || 0;
+    document.getElementById('sInAmt').textContent = '¥' + (s.in_amount||0).toFixed(2);
+    document.getElementById('sOutAmt').textContent = '¥' + (s.out_amount||0).toFixed(2);
+    const totalStock = d.anomaly_count !== undefined ? '—' : '0';
+    document.getElementById('sAnomaly').textContent = d.anomaly_count || 0;
+}
+
+async function loadAnomalies() {
+    const d = await api('/api/inventory/anomalies');
+    const items = d.data || [];
+    const banner = document.getElementById('anomalyBanner');
+    if (items.length === 0) { banner.classList.add('hidden'); return; }
+    banner.classList.remove('hidden');
+    document.getElementById('anomalyCount').textContent = items.length + ' 条';
+    const tb = document.getElementById('anomalyBody');
+    tb.innerHTML = items.map(r => `<tr>
+        <td class="p-2 text-red-300">${r.name}</td>
+        <td class="p-2 text-gray-400">${r.spec||'-'}</td>
+        <td class="p-2 text-right text-red-400 font-bold">${r.stock_qty}</td>
+        <td class="p-2 text-right text-red-400">${Math.abs(r.stock_qty)}</td>
+    </tr>`).join('');
+}
+
+// ── 流水 ──
+let _txCache = [];
+async function refreshTxs() {
+    const hide = document.getElementById('hideOffsetToggle').checked ? '1' : '0';
+    const type = document.getElementById('txFilter').value;
+    const d = await api(`/api/transactions?hide_offset=${hide}${type?'&type='+type:''}`);
+    _txCache = d.data;
+    const tb = document.getElementById('txBody');
+    if (!_txCache.length) {
+        tb.innerHTML = '<tr><td colspan="11" class="text-center py-10 text-gray-500">暂无流水数据</td></tr>';
+        return;
+    }
+    tb.innerHTML = _txCache.map(r => {
+        const isIn = r.type === 'in';
+        return `<tr class="border-b border-white/5 hover:bg-white/5">
+            <td class="p-2 text-gray-500">${r.id}</td>
+            <td class="p-2 font-medium">${r.product_name}</td>
+            <td class="p-2"><span class="text-xs px-2 py-0.5 rounded-full ${isIn?'bg-emerald-500/20 text-emerald-300':'bg-rose-500/20 text-rose-300'}">${isIn?'入库':'出库'}</span></td>
+            <td class="p-2 text-right">${r.qty} ${r.unit||''}</td>
+            <td class="p-2 text-right">¥${(r.price||0).toFixed(2)}</td>
+            <td class="p-2 text-right font-medium ${isIn?'text-emerald-300':'text-rose-300'}">¥${(r.total||0).toFixed(2)}</td>
+            <td class="p-2 text-gray-400">${r.counterpart||'-'}</td>
+            <td class="p-2">${r.tx_date}</td>
+            <td class="p-2 text-gray-400">${r.operator||'-'}</td>
+            <td class="p-2 text-gray-500 text-xs max-w-[120px] truncate">${r.note||'-'}</td>
+            <td class="p-2 text-center">
+                <button onclick="deleteTx(${r.id})" class="text-xs text-red-400 hover:text-red-300">🗑️</button>
+            </td>
+        </tr>`;
+    }).join('');
+}
+async function deleteTx(id) {
+    if (!confirm('确定删除此流水？')) return;
+    await api(`/api/transactions/${id}`, {method:'DELETE'});
+    toast('已删除'); refreshAll();
+}
+
+// ── 库存 ──
+async function refreshInventory() {
+    const d = await api('/api/inventory');
+    const tb = document.getElementById('invBody');
+    const items = d.data || [];
+    if (!items.length) {
+        tb.innerHTML = '<tr><td colspan="8" class="text-center py-10 text-gray-500">暂无库存数据</td></tr>';
+        return;
+    }
+    document.getElementById('sStock').textContent = items.reduce((s,r)=>s+Math.max(0,r.stock_qty),0);
+    const alertCount = items.filter(r=>r.stock_qty<0).length;
+    document.getElementById('sAlert').textContent = alertCount ? `⚠️ ${alertCount} 种负库存` : '✅ 正常';
+    tb.innerHTML = items.map(r => {
+        const neg = r.stock_qty < 0;
+        const low = !neg && r.min_stock > 0 && r.stock_qty <= r.min_stock;
+        return `<tr class="${neg?'row-negative':''} border-b border-white/5 hover:bg-white/5">
+            <td class="p-2 font-medium">${r.name}</td>
+            <td class="p-2 text-gray-400">${r.spec||'-'}</td>
+            <td class="p-2"><span class="text-xs px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300">${r.category}</span></td>
+            <td class="p-2 text-right text-emerald-400">${r.total_in||0}</td>
+            <td class="p-2 text-right text-rose-400">${r.total_out||0}</td>
+            <td class="p-2 text-right text-lg font-bold ${neg?'text-red-400 blink':low?'text-amber-400':'text-emerald-400'}">${r.stock_qty}</td>
+            <td class="p-2 text-right text-gray-500">${r.min_stock||0}</td>
+            <td class="p-2">
+                ${neg ? '<span class="text-xs px-2 py-0.5 rounded-full bg-red-500/30 text-red-300">⚠️ 负库存</span>'
+                : low ? '<span class="text-xs px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">库存不足</span>'
+                : '<span class="text-xs px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">正常</span>'}
+            </td>
+        </tr>`;
+    }).join('');
+}
+
+// ── 商品 ──
+async function refreshProducts() {
+    const d = await api('/api/products');
+    const tb = document.getElementById('prodBody');
+    const items = d.data || [];
+    if (!items.length) {
+        tb.innerHTML = '<tr><td colspan="7" class="text-center py-10 text-gray-500">暂无商品</td></tr>';
+        return;
+    }
+    tb.innerHTML = items.map(r => `<tr class="border-b border-white/5 hover:bg-white/5">
+        <td class="p-2 text-gray-500">${r.id}</td>
+        <td class="p-2 font-medium">${r.name}</td>
+        <td class="p-2 text-gray-400">${r.spec||'-'}</td>
+        <td class="p-2">${r.unit}</td>
+        <td class="p-2"><span class="text-xs px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300">${r.category}</span></td>
+        <td class="p-2 text-right">${r.min_stock||0}</td>
+        <td class="p-2 text-center"><button onclick="deleteProduct(${r.id})" class="text-xs text-red-400 hover:text-red-300">🗑️</button></td>
+    </tr>`).join('');
+}
+async function deleteProduct(id) {
+    if (!confirm('删除商品同时会删除其所有交易记录，确认？')) return;
+    await api(`/api/products/${id}`, {method:'DELETE'});
+    toast('已删除'); refreshAll();
+}
+
+// ── 对冲 ──
+async function refreshOffsets() {
+    const d = await api('/api/offsets');
+    const tb = document.getElementById('offsetBody');
+    document.getElementById('offsetHint').textContent = `(${d.data.length} 条已标记)`;
+    if (!d.data.length) {
+        tb.innerHTML = '<tr><td colspan="8" class="text-center py-10 text-gray-500">无对冲流水</td></tr>';
+        return;
+    }
+    tb.innerHTML = d.data.map(r => `<tr class="border-b border-white/5 hover:bg-white/5 text-gray-400">
+        <td class="p-2">${r.id}</td>
+        <td class="p-2 text-gray-200">${r.product_name}</td>
+        <td class="p-2"><span class="text-xs px-2 py-0.5 rounded-full ${r.type==='in'?'bg-emerald-500/20 text-emerald-300':'bg-rose-500/20 text-rose-300'}">${r.type==='in'?'入库':'出库'}</span></td>
+        <td class="p-2 text-right">${r.qty}</td>
+        <td class="p-2 text-right">¥${(r.total||0).toFixed(2)}</td>
+        <td class="p-2">${r.counterpart||'-'}</td>
+        <td class="p-2">${r.tx_date}</td>
+        <td class="p-2 text-gray-500">${r.offset_pair_id||'-'}</td>
+    </tr>`).join('');
+}
+async function runDetectOffset() {
+    const d = await api('/api/detect-offsets', {method:'POST'});
+    toast(`检测完成，发现 ${d.pairs} 对对冲流水`);
+    refreshAll();
+}
+
+// ── 添加入口 ──
+function openAddProduct() {
+    showModal(`
+        <h3 class="text-lg font-bold mb-4 text-white">＋ 新增商品</h3>
+        <div class="space-y-3">
+            <div><label class="text-xs text-gray-400">商品名 *</label><input id="apName" class="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-purple-400"></div>
+            <div class="grid grid-cols-2 gap-3">
+                <div><label class="text-xs text-gray-400">规格</label><input id="apSpec" class="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-purple-400"></div>
+                <div><label class="text-xs text-gray-400">单位</label><input id="apUnit" value="个" class="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-purple-400"></div>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+                <div><label class="text-xs text-gray-400">分类</label><input id="apCat" value="其他" class="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-purple-400"></div>
+                <div><label class="text-xs text-gray-400">预警库存</label><input id="apMin" type="number" value="0" class="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-purple-400"></div>
+            </div>
+        </div>
+        <div class="flex justify-end gap-2 mt-5 pt-4 border-t border-white/10">
+            <button onclick="closeModal()" class="px-4 py-2 rounded-lg text-sm text-gray-400 hover:text-white">取消</button>
+            <button onclick="doAddProduct()" class="px-4 py-2 rounded-lg text-sm font-medium bg-purple-500/20 text-purple-300 hover:bg-purple-500/30">✅ 确认</button>
+        </div>
+    `);
+}
+async function doAddProduct() {
+    const name = document.getElementById('apName').value.trim();
+    if (!name) { toast('请输入商品名','e'); return; }
+    await api('/api/products', {method:'POST', body:{
+        name, spec: document.getElementById('apSpec').value,
+        unit: document.getElementById('apUnit').value,
+        category: document.getElementById('apCat').value,
+        minStock: parseFloat(document.getElementById('apMin').value) || 0
+    }});
+    closeModal(); refreshAll(); toast('商品已添加');
+}
+
+// ── 快捷出入库弹窗 ─────────────────────────
+function openTxModal(type) {
+    const isIn = type === 'in';
+    showModal(`
+        <h3 class="text-lg font-bold mb-4 ${isIn?'text-emerald-300':'text-rose-300'}">${isIn?'📥 快捷入库':'📤 快捷出库'}</h3>
+        <div class="space-y-3">
+            <div>
+                <label class="text-xs text-gray-400">商品名 * <span class="text-gray-600">(输入后自动模糊匹配 SKU)</span></label>
+                <input id="txName" placeholder="输入商品名称，系统自动匹配历史 SKU"
+                       oninput="fuzzyMatchPreview()"
+                       class="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-purple-400">
+                <div id="fuzzyHint" class="text-xs mt-1 text-gray-500"></div>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+                <div><label class="text-xs text-gray-400">数量 *</label><input id="txQty" type="number" value="1" min="1" step="any" class="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-purple-400"></div>
+                <div><label class="text-xs text-gray-400">单价 (¥)</label><input id="txPrice" type="number" value="0" min="0" step="0.01" class="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-purple-400"></div>
+            </div>
+            <div>
+                <label class="text-xs text-gray-400">${isIn?'供应商':'客户'} <span class="text-gray-600">(选填)</span></label>
+                <input id="txCounterpart" class="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-purple-400">
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+                <div><label class="text-xs text-gray-400">日期</label><input id="txDate" type="date" value="${new Date().toISOString().split('T')[0]}" class="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-purple-400"></div>
+                <div><label class="text-xs text-gray-400">操作人</label><input id="txOperator" value="管理员" class="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-purple-400"></div>
+            </div>
+            <div><label class="text-xs text-gray-400">备注</label><input id="txNote" class="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-purple-400"></div>
+            <div id="txWarnBox" class="hidden text-xs p-2 rounded-lg bg-red-500/10 text-red-300"></div>
+        </div>
+        <div class="flex justify-end gap-2 mt-5 pt-4 border-t border-white/10">
+            <button onclick="closeModal()" class="px-4 py-2 rounded-lg text-sm text-gray-400 hover:text-white">取消</button>
+            <button onclick="doTx('${type}')" class="px-4 py-2 rounded-lg text-sm font-medium ${isIn?'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30':'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'}">✅ 确认${isIn?'入库':'出库'}</button>
+        </div>
+    `);
+}
+
+let _fuzzyTimer = null;
+async function fuzzyMatchPreview() {
+    clearTimeout(_fuzzyTimer);
+    const name = document.getElementById('txName').value.trim();
+    const hint = document.getElementById('fuzzyHint');
+    if (!name) { hint.textContent = ''; return; }
+    _fuzzyTimer = setTimeout(async () => {
+        try {
+            const d = await api('/api/fuzzy-match', {method:'POST', body:{name}});
+            if (d.matched) hint.innerHTML = `<span class="text-emerald-400">✅ 匹配到标准 SKU：<strong>${d.standard}</strong></span>`;
+            else hint.innerHTML = `<span class="text-amber-400">🆕 未匹配到历史 SKU，将新建：<strong>${d.standard}</strong></span>`;
+        } catch(e) { hint.textContent = ''; }
+    }, 300);
+}
+
+async function doTx(type) {
+    const name = document.getElementById('txName').value.trim();
+    if (!name) { toast('请输入商品名','e'); return; }
+    const body = {
+        type,
+        name,
+        qty: parseFloat(document.getElementById('txQty').value) || 1,
+        price: parseFloat(document.getElementById('txPrice').value) || 0,
+        counterpart: document.getElementById('txCounterpart').value.trim(),
+        txDate: document.getElementById('txDate').value,
+        operator: document.getElementById('txOperator').value.trim(),
+        note: document.getElementById('txNote').value.trim(),
+    };
+    try {
+        const d = await api('/api/transactions', {method:'POST', body});
+        closeModal();
+        if (d.warnings && d.warnings.length) {
+            toast(d.warnings.join('; '), 'i');
+        }
+        toast(`✅ ${type==='in'?'入库':'出库'}成功${d.data.fuzzy_matched?' (模糊匹配)':''}`);
+        refreshAll();
+    } catch(e) {}
+}
+
+// ── Excel 导入 ──
+function openImportModal() {
+    showModal(`
+        <h3 class="text-lg font-bold mb-4 text-purple-300">📂 导入 Excel 自动清洗</h3>
+        <div class="border-2 border-dashed border-white/10 rounded-xl p-6 text-center cursor-pointer hover:border-purple-400/40 transition"
+             id="dropZone" ondragover="event.preventDefault()" ondrop="handleDrop(event)">
+            <div class="text-4xl mb-2">📄</div>
+            <p class="text-sm text-gray-400">点击选择 <strong class="text-white">.xlsx / .xls / .csv</strong> 文件</p>
+            <p class="text-xs text-gray-600 mt-1">系统自动识别列名、智能匹配 SKU</p>
+            <input type="file" id="importFileInput" accept=".xlsx,.xls,.csv" class="hidden" onchange="handleImportFile(event)">
+        </div>
+        <div id="importPreview" class="mt-4"></div>
+        <div class="flex justify-end gap-2 mt-4 pt-4 border-t border-white/10" id="importFooter" style="display:none">
+            <button onclick="closeModal()" class="px-4 py-2 rounded-lg text-sm text-gray-400">关闭</button>
+            <button onclick="applyImport()" class="px-4 py-2 rounded-lg text-sm font-medium bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30">✅ 确认导入</button>
+        </div>
+    `);
+    document.getElementById('dropZone').onclick = () => document.getElementById('importFileInput').click();
+    window._importData = null;
+}
+function handleDrop(e) { e.preventDefault(); if(e.dataTransfer.files.length) doImportFile(e.dataTransfer.files[0]); }
+function handleImportFile(e) { if(e.target.files.length) doImportFile(e.target.files[0]); }
+
+async function doImportFile(file) {
+    if (!file) return;
+    const form = new FormData();
+    form.append('file', file);
+    const r = await fetch('/api/upload-excel', {method:'POST', body:form});
+    const d = await r.json();
+    if (!d.ok) { toast(d.error||'导入失败','e'); return; }
+    window._importData = d;
+    const items = d.rows || [];
+    document.getElementById('importPreview').innerHTML = `
+        <div class="text-sm text-gray-300 mb-2">✅ 识别 <strong>${d.total_raw}</strong> 条，合并为 <strong>${d.total_merged}</strong> 种商品</div>
+        <div class="grid grid-cols-2 md:grid-cols-3 gap-2 max-h-60 overflow-y-auto scroll-thin">
+            ${items.map(r => `
+                <div class="bg-white/5 rounded-lg p-2.5 text-center">
+                    <div class="text-sm font-medium text-white">${r.name}</div>
+                    <div class="text-xs text-gray-400">${r.qty} × ¥${r.price}</div>
+                    <div class="text-xs mt-1"><span class="text-purple-300">${r.counterpart||'—'}</span></div>
+                </div>
+            `).join('')}
+        </div>
+        <div class="flex gap-2 mt-3">
+            <button onclick="window._importData.type='in';this.classList.toggle('ring-2','ring-emerald-400')"
+                    class="flex-1 py-2 rounded-lg text-sm font-medium bg-emerald-500/20 text-emerald-300">📥 作为入库</button>
+            <button onclick="window._importData.type='out';this.classList.toggle('ring-2','ring-rose-400')"
+                    class="flex-1 py-2 rounded-lg text-sm font-medium bg-rose-500/20 text-rose-300">📤 作为出库</button>
+        </div>
+    `;
+    document.getElementById('importFooter').style.display = 'flex';
+    window._importData.type = 'in';
+}
+
+async function applyImport() {
+    const d = window._importData;
+    if (!d || !d.rows) { toast('没有可导入的数据','e'); return; }
+    const items = d.rows.map(r => ({
+        name: r.name, spec: r.spec, unit: r.unit,
+        qty: r.qty, price: r.price, counterpart: r.counterpart,
+        txDate: r.txDate, note: 'Excel导入'
+    }));
+    const r = await api('/api/transactions/batch', {method:'POST', body:{items, type: d.type||'in'}});
+    closeModal();
+    toast(`✅ 导入 ${r.imported} 条，自动识别 ${r.offset_pairs||0} 对对冲流水`);
+    refreshAll();
+}
+
+// ── 统一刷新 ──
+async function refreshAll() {
+    await Promise.all([loadStats(), loadAnomalies(), refreshTxs(), refreshInventory(), refreshProducts(), refreshOffsets()]);
+}
+
+// ══════════════════════════════════════════════════
+// 初始化
+// ══════════════════════════════════════════════════
+refreshAll();
+</script>
+</body>
+</html>
